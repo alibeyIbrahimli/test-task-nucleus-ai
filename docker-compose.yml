@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: events
+    # No host port: only api/consumer reach it over the compose network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d events"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: app
+    ports:
+      - "15672:15672"     # management UI (watch the queues + DLQ here)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/events
+      RABBITMQ_URL: amqp://app:app@rabbitmq:5672/
+    ports:
+      - "8000:8000"      # API + /metrics
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  consumer:
+    build: .
+    command: python -m app.consumer
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/events
+      RABBITMQ_URL: amqp://app:app@rabbitmq:5672/
+      # Flip to "1" to simulate the rate provider failing and watch retries
+      # eventually dead-letter to the DLQ.
+      RATES_FORCE_FAIL: "0"
+    ports:
+      - "8001:8001"      # consumer /metrics
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
